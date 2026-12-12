@@ -1,0 +1,62 @@
+name: Build PhoneCam exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build PhoneCam (self-contained single exe)
+        run: >
+          dotnet publish pc-client/PhoneCam/PhoneCam.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -o publish
+
+      - name: Download ffmpeg
+        shell: pwsh
+        run: |
+          curl.exe -L -o ffmpeg.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
+          Expand-Archive -Force ffmpeg.zip ffmpeg-extract
+          New-Item -ItemType Directory -Force -Path publish\ffmpeg | Out-Null
+          Copy-Item ffmpeg-extract\*\bin\ffmpeg.exe publish\ffmpeg\ffmpeg.exe -Force
+          Remove-Item ffmpeg.zip, ffmpeg-extract -Recurse -Force
+
+      - name: Download adb
+        shell: pwsh
+        run: |
+          curl.exe -L -o platform-tools.zip https://dl.google.com/android/repository/platform-tools-latest-windows.zip
+          Expand-Archive -Force platform-tools.zip platform-tools-extract
+          New-Item -ItemType Directory -Force -Path publish\adb | Out-Null
+          Copy-Item platform-tools-extract\platform-tools\adb.exe publish\adb\ -Force
+          Copy-Item platform-tools-extract\platform-tools\AdbWinApi.dll publish\adb\ -Force
+          Copy-Item platform-tools-extract\platform-tools\AdbWinUsbApi.dll publish\adb\ -Force
+          Remove-Item platform-tools.zip, platform-tools-extract -Recurse -Force
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Remove-Item publish\*.pdb -Force -ErrorAction SilentlyContinue
+          Compress-Archive -Path publish\* -DestinationPath PhoneCam-win-x64.zip -Force
+
+      - name: Publish to latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release delete latest --yes --cleanup-tag 2>$null
+          gh release create latest PhoneCam-win-x64.zip `
+            --title "PhoneCam (latest)" `
+            --notes "Unzip, then run PhoneCam.exe. Start the Webcam app on the phone first. USB mode needs one-time USB debugging enabled on the phone."
