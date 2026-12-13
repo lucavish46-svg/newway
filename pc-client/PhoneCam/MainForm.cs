@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Imaging;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -16,12 +17,14 @@ public class MainForm : Form
     private readonly Button btnUsb;
     private readonly Button btnCamera;
     private readonly Button btnPicture;
+    private readonly Button btnMic;
     private readonly Label lblStatus;
     private readonly PictureBox pic;
 
     private Process? ffmpeg;
     private Thread? reader;
     private Process? camProc;
+    private readonly AudioRouter audio = new();
     private volatile bool stopping;
     private volatile bool camStreaming;
     private string lastError = "";
@@ -46,11 +49,12 @@ public class MainForm : Form
         btnUsb = new Button { Text = "USB connect", Width = 105 };
         btnCamera = new Button { Text = "Virtual camera: OFF", Width = 150 };
         btnPicture = new Button { Text = "Save picture", Width = 105 };
+        btnMic = new Button { Text = "Phone mic: OFF", Width = 130 };
         lblStatus = new Label { Text = "Idle", AutoSize = true, Padding = new Padding(8, 10, 0, 0) };
 
         top.Controls.AddRange(new Control[]
         {
-            txtUrl, btnStart, btnStop, btnUsb, btnCamera, btnPicture, lblStatus
+            txtUrl, btnStart, btnStop, btnUsb, btnCamera, btnPicture, btnMic, lblStatus
         });
 
         pic = new PictureBox
@@ -68,6 +72,7 @@ public class MainForm : Form
         btnUsb.Click += (_, _) => UsbConnect();
         btnCamera.Click += (_, _) => ToggleCamera();
         btnPicture.Click += (_, _) => SavePicture();
+        btnMic.Click += (_, _) => ToggleAudio();
         FormClosing += (_, _) => { StopCamera(); StopStream(); };
     }
 
@@ -295,7 +300,7 @@ public class MainForm : Form
         SetStatus("Saved: " + path);
     }
 
-    private void ToggleCamera()
+    private async void ToggleCamera()
     {
         if (camStreaming)
         {
@@ -304,50 +309,154 @@ public class MainForm : Form
             return;
         }
 
-        var manager = VirtualCamera.FindManager();
-        if (manager == null)
+        btnCamera.Enabled = false;
+        try
         {
-            if (VirtualCamera.FindInstaller() == null)
-            {
-                MessageBox.Show(this, "The virtual camera driver installer was not found.\nExpected next to PhoneCam.exe in an 'akvcam' folder.", "Virtual camera", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            var choice = MessageBox.Show(this,
-                "The virtual camera driver is not installed yet.\nInstall it now? (one time, needs admin approval)",
-                "Virtual camera", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-            if (choice != DialogResult.OK) return;
-            SetStatus("Installing virtual camera driver…");
-            if (!VirtualCamera.Install())
-            {
-                SetStatus("Driver install failed or was cancelled");
-                return;
-            }
-            manager = VirtualCamera.FindManager();
+            var manager = VirtualCamera.FindManager();
             if (manager == null)
             {
-                SetStatus("Driver installed but not detected — restart PhoneCam");
+                if (VirtualCamera.FindInstaller() == null)
+                {
+                    SetStatus("Downloading virtual camera driver…");
+                    try
+                    {
+                        await Task.Run(VirtualCamera.DownloadInstaller);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this,
+                            "Could not download the virtual camera driver.\n" +
+                            "Check your internet connection and click the camera button again.\n\n(" + ex.Message + ")",
+                            "Virtual camera", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        SetStatus("Driver download failed");
+                        return;
+                    }
+                }
+                var choice = MessageBox.Show(this,
+                    "The virtual camera driver is not installed yet.\nInstall it now? (one time, needs admin approval)",
+                    "Virtual camera", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+                if (choice != DialogResult.OK) return;
+                SetStatus("Installing virtual camera driver…");
+                if (!VirtualCamera.Install())
+                {
+                    SetStatus("Silent install failed — opening the installer so you can click through it");
+                    VirtualCamera.InstallVisible();
+                }
+                if (!VirtualCamera.IsInstalled())
+                {
+                    SetStatus("Driver install failed or was cancelled");
+                    return;
+                }
+                manager = VirtualCamera.FindManager();
+                if (manager == null)
+                {
+                    SetStatus("Driver installed but not detected — restart PhoneCam");
+                    return;
+                }
+            }
+
+            SetStatus("Preparing virtual camera…");
+            var deviceId = VirtualCamera.EnsureDevice(manager);
+            if (deviceId == null)
+            {
+                SetStatus("Could not create the virtual camera device (cancelled or blocked)");
                 return;
             }
-        }
 
-        SetStatus("Preparing virtual camera…");
-        var deviceId = VirtualCamera.EnsureDevice(manager);
-        if (deviceId == null)
+            camProc = VirtualCamera.StartStream(manager, deviceId);
+            if (camProc == null)
+            {
+                SetStatus("Could not start the camera stream");
+                return;
+            }
+
+            camStreaming = true;
+            btnCamera.Text = "Virtual camera: ON";
+            SetStatus("Live — apps can now select the 'PhoneCam Camera' webcam");
+        }
+        finally
         {
-            SetStatus("Could not create the virtual camera device (cancelled or blocked)");
+            btnCamera.Enabled = true;
+        }
+    }
+
+    private async void ToggleAudio()
+    {
+        if (audio.Running)
+        {
+            audio.Stop();
+            btnMic.Text = "Phone mic: OFF";
+            SetStatus("Phone audio off");
             return;
         }
 
-        camProc = VirtualCamera.StartStream(manager, deviceId);
-        if (camProc == null)
+        if (!AudioRouter.IsCableInstalled())
         {
-            SetStatus("Could not start the camera stream");
+            btnMic.Enabled = false;
+            var choice = MessageBox.Show(this,
+                "Your PC needs the free 'VB-Cable' virtual microphone driver (one time).\n\n" +
+                "PhoneCam will download it from vb-audio.com and open its installer.\n" +
+                "In the installer click 'Install Driver', then RESTART the PC once.\n\nContinue?",
+                "Phone mic", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (choice != DialogResult.OK) { btnMic.Enabled = true; return; }
+
+            SetStatus("Downloading VB-Cable…");
+            try
+            {
+                var zip = await DownloadCableAsync();
+                var dir = Path.Combine(AppContext.BaseDirectory, "vbcable");
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+                ZipFile.ExtractToDirectory(zip, dir, true);
+                Process.Start(new ProcessStartInfo(Path.Combine(dir, "VBCABLE_Setup_x64.exe")) { UseShellExecute = true });
+                SetStatus("Click 'Install Driver' in the installer, then restart the PC");
+                MessageBox.Show(this,
+                    "1. Click 'Install Driver' in the VB-Cable window (approve the admin popup)\n" +
+                    "2. Restart the PC\n" +
+                    "3. Open PhoneCam again and click 'Phone mic'",
+                    "Phone mic", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this,
+                    "Could not download VB-Cable automatically.\n" +
+                    "Download it manually from " + AudioRouter.CableManualPage +
+                    " , install it, restart the PC, then click 'Phone mic' again.\n\n(" + ex.Message + ")",
+                    "Phone mic", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                SetStatus("VB-Cable download failed");
+            }
+            btnMic.Enabled = true;
             return;
         }
 
-        camStreaming = true;
-        btnCamera.Text = "Virtual camera: ON";
-        SetStatus("Live — apps can now select the 'PhoneCam Camera' webcam");
+        var ffmpegExe = FindTool("ffmpeg", "ffmpeg.exe");
+        if (ffmpegExe == null)
+        {
+            MessageBox.Show(this, "ffmpeg.exe was not found.\nExpected next to PhoneCam.exe in an 'ffmpeg' folder.", "Phone mic", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (ffmpeg == null)
+        {
+            MessageBox.Show(this, "Press Start first (connect the phone video), then click 'Phone mic'.", "Phone mic", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        btnMic.Enabled = false;
+        audio.Start(txtUrl.Text.Trim(), ffmpegExe,
+            s => SetStatus("Mic: " + s),
+            m => { SetStatus(m); BeginInvoke(() => btnMic.Text = "Phone mic: OFF"); });
+        btnMic.Enabled = true;
+        btnMic.Text = "Phone mic: ON";
+        SetStatus("Phone mic ON — in WhatsApp/Meet pick microphone 'CABLE Output (VB-Audio Virtual Cable)'");
+    }
+
+    private static async Task<string> DownloadCableAsync()
+    {
+        var zip = Path.Combine(Path.GetTempPath(), "VBCABLE_Driver_Pack43.zip");
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("PhoneCam");
+        var bytes = await http.GetByteArrayAsync(AudioRouter.CableDownloadUrl);
+        await File.WriteAllBytesAsync(zip, bytes);
+        return zip;
     }
 
     private void StopCamera()
@@ -376,6 +485,8 @@ public class MainForm : Form
     private void StopStream()
     {
         StopCamera();
+        audio.Stop();
+        btnMic.Text = "Phone mic: OFF";
         stopping = true;
         try { if (ffmpeg != null && !ffmpeg.HasExited) ffmpeg.Kill(true); } catch { }
         try { ffmpeg?.Dispose(); } catch { }

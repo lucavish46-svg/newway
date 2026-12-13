@@ -10,11 +10,25 @@ public static class VirtualCamera
     public const int Height = 720;
     public const int Fps = 30;
 
+    public const string InstallerUrl =
+        "https://github.com/webcamoid/akvirtualcamera/releases/download/9.4.1/akvirtualcamera-windows-9.4.1.exe";
+
     public static string? FindInstaller()
     {
         var dir = Path.Combine(AppContext.BaseDirectory, "akvcam");
         if (!Directory.Exists(dir)) return null;
         return Directory.GetFiles(dir, "akvirtualcamera-windows*.exe").FirstOrDefault();
+    }
+
+    public static void DownloadInstaller()
+    {
+        var dir = Path.Combine(AppContext.BaseDirectory, "akvcam");
+        Directory.CreateDirectory(dir);
+        var dest = Path.Combine(dir, "akvirtualcamera-windows-9.4.1.exe");
+        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("PhoneCam");
+        var bytes = Task.Run(async () => await http.GetByteArrayAsync(InstallerUrl)).GetAwaiter().GetResult();
+        File.WriteAllBytes(dest, bytes);
     }
 
     public static bool IsInstalled() => FindManager() != null;
@@ -50,6 +64,19 @@ public static class VirtualCamera
         using var p = Process.Start(psi);
         p?.WaitForExit(600000);
         return IsInstalled();
+    }
+
+    public static void InstallVisible()
+    {
+        var installer = FindInstaller();
+        if (installer == null) return;
+        var psi = new ProcessStartInfo(installer)
+        {
+            UseShellExecute = true,
+            Verb = "runas",
+        };
+        using var p = Process.Start(psi);
+        p?.WaitForExit(600000);
     }
 
     public static string RunManager(string manager, string args)

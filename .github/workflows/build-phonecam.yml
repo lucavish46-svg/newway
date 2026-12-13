@@ -67,4 +67,4 @@ jobs:
           gh release delete latest --yes --cleanup-tag 2>$null
           gh release create latest PhoneCam-win-x64.zip `
             --title "PhoneCam (latest)" `
-            --notes "Unzip, then run PhoneCam.exe. Start the Webcam app on the phone first. USB mode needs one-time USB debugging enabled on the phone."
+            --notes "Unzip, then run PhoneCam.exe. Start the Webcam app on the phone first. 'Virtual camera' installs the webcam driver (downloads it if missing). 'Phone mic' sets up your phone's voice as a PC microphone (one-time VB-Cable install + restart). USB mode needs one-time USB debugging enabled on the phone."
