@@ -183,9 +183,15 @@ public class MainForm : Form
         };
         psi.ArgumentList.Add("-loglevel"); psi.ArgumentList.Add("error");
         psi.ArgumentList.Add("-rtsp_transport"); psi.ArgumentList.Add("tcp");
+        psi.ArgumentList.Add("-probesize"); psi.ArgumentList.Add("32768");
+        psi.ArgumentList.Add("-analyzeduration"); psi.ArgumentList.Add("0");
         psi.ArgumentList.Add("-fflags"); psi.ArgumentList.Add("nobuffer");
+        psi.ArgumentList.Add("-flags"); psi.ArgumentList.Add("low_delay");
+        psi.ArgumentList.Add("-avioflags"); psi.ArgumentList.Add("direct");
+        psi.ArgumentList.Add("-max_delay"); psi.ArgumentList.Add("0");
         psi.ArgumentList.Add("-i"); psi.ArgumentList.Add(url);
         psi.ArgumentList.Add("-an");
+        psi.ArgumentList.Add("-fps_mode"); psi.ArgumentList.Add("passthrough");
         psi.ArgumentList.Add("-vf"); psi.ArgumentList.Add($"scale={FrameW}:{FrameH}");
         psi.ArgumentList.Add("-f"); psi.ArgumentList.Add("rawvideo");
         psi.ArgumentList.Add("-pix_fmt"); psi.ArgumentList.Add("bgra");
