@@ -28,7 +28,9 @@ jobs:
       - name: Download ffmpeg
         shell: pwsh
         run: |
-          curl.exe -fL --retry 3 -o ffmpeg.zip https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip
+          $rel = Invoke-RestMethod https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest
+          $asset = $rel.assets | Where-Object { $_.name -like 'ffmpeg-*-win64-gpl.zip' } | Select-Object -First 1
+          curl.exe -fL --retry 3 -o ffmpeg.zip "$($asset.browser_download_url)"
           Expand-Archive -Force ffmpeg.zip ffmpeg-extract
           New-Item -ItemType Directory -Force -Path publish\ffmpeg | Out-Null
           Copy-Item ffmpeg-extract\*\bin\ffmpeg.exe publish\ffmpeg\ffmpeg.exe -Force
