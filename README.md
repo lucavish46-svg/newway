@@ -22,7 +22,10 @@ virtual camera — no OBS needed.
 ## Roadmap
 
 - **M1 (done)** — stream receiver + live preview, USB + Wi-Fi connect
-- **M2** — "PhoneCam Virtual Camera" driver: apps like WhatsApp/Meet/Zoom pick it as a camera
+- **M2 (done)** — "PhoneCam Camera" virtual webcam: apps like WhatsApp/Meet/Zoom pick it directly.
+  Click **Virtual camera** in the app (installs the driver once, one admin prompt),
+  then select **PhoneCam Camera** as the camera in any app. No OBS needed.
+  Also new: **Save picture** grabs a still from the stream into Pictures\PhoneCam.
 - **M3** — "PhoneCam Virtual Microphone": phone's voice as a system mic
 - **M4** — polish: auto-reconnect, tray mode, auto phone discovery
 

@@ -45,6 +45,12 @@ jobs:
           Copy-Item platform-tools-extract\platform-tools\AdbWinUsbApi.dll publish\adb\ -Force
           Remove-Item platform-tools.zip, platform-tools-extract -Recurse -Force
 
+      - name: Download virtual camera driver installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path publish\akvcam | Out-Null
+          curl.exe -fL --retry 3 -o publish\akvcam\akvirtualcamera-windows-9.4.1.exe https://github.com/webcamoid/akvirtualcamera/releases/download/9.4.1/akvirtualcamera-windows-9.4.1.exe
+
       - name: Package
         shell: pwsh
         run: |

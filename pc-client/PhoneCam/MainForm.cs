@@ -14,18 +14,22 @@ public class MainForm : Form
     private readonly Button btnStart;
     private readonly Button btnStop;
     private readonly Button btnUsb;
+    private readonly Button btnCamera;
+    private readonly Button btnPicture;
     private readonly Label lblStatus;
     private readonly PictureBox pic;
 
     private Process? ffmpeg;
     private Thread? reader;
+    private Process? camProc;
     private volatile bool stopping;
+    private volatile bool camStreaming;
     private string lastError = "";
 
     public MainForm()
     {
         Text = "PhoneCam — phone as PC webcam";
-        ClientSize = new Size(1000, 640);
+        ClientSize = new Size(1100, 640);
         StartPosition = FormStartPosition.CenterScreen;
 
         var top = new FlowLayoutPanel
@@ -36,13 +40,18 @@ public class MainForm : Form
             WrapContents = false,
         };
 
-        txtUrl = new TextBox { Width = 320, Text = "rtsp://127.0.0.1:8554/" };
-        btnStart = new Button { Text = "Start", Width = 70 };
-        btnStop = new Button { Text = "Stop", Width = 70, Enabled = false };
-        btnUsb = new Button { Text = "USB connect", Width = 110 };
+        txtUrl = new TextBox { Width = 300, Text = "rtsp://127.0.0.1:8554/" };
+        btnStart = new Button { Text = "Start", Width = 65 };
+        btnStop = new Button { Text = "Stop", Width = 60, Enabled = false };
+        btnUsb = new Button { Text = "USB connect", Width = 105 };
+        btnCamera = new Button { Text = "Virtual camera: OFF", Width = 150 };
+        btnPicture = new Button { Text = "Save picture", Width = 105 };
         lblStatus = new Label { Text = "Idle", AutoSize = true, Padding = new Padding(8, 10, 0, 0) };
 
-        top.Controls.AddRange(new Control[] { txtUrl, btnStart, btnStop, btnUsb, lblStatus });
+        top.Controls.AddRange(new Control[]
+        {
+            txtUrl, btnStart, btnStop, btnUsb, btnCamera, btnPicture, lblStatus
+        });
 
         pic = new PictureBox
         {
@@ -57,7 +66,9 @@ public class MainForm : Form
         btnStart.Click += (_, _) => StartStream();
         btnStop.Click += (_, _) => StopStream();
         btnUsb.Click += (_, _) => UsbConnect();
-        FormClosing += (_, _) => StopStream();
+        btnCamera.Click += (_, _) => ToggleCamera();
+        btnPicture.Click += (_, _) => SavePicture();
+        FormClosing += (_, _) => { StopCamera(); StopStream(); };
     }
 
     private void SetStatus(string text)
@@ -70,7 +81,8 @@ public class MainForm : Form
     {
         var local = Path.Combine(AppContext.BaseDirectory, dir, exe);
         if (File.Exists(local)) return local;
-        var pathDirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries);
+        var pathDirs = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(';', StringSplitOptions.RemoveEmptyEntries);
         foreach (var d in pathDirs)
         {
             try { var p = Path.Combine(d.Trim(), exe); if (File.Exists(p)) return p; }
@@ -103,7 +115,6 @@ public class MainForm : Form
         var adb = FindTool("adb", "adb.exe");
         if (adb == null)
         {
-            SetStatus("adb not found (USB mode needs the bundled adb folder)");
             MessageBox.Show(this, "adb.exe was not found.\nExpected next to PhoneCam.exe in an 'adb' folder,\nor installed on PATH.", "USB mode", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -112,19 +123,19 @@ public class MainForm : Form
         RunTool(adb, "start-server");
         var (_, devices) = RunTool(adb, "devices");
 
-        var authorized = devices.Split('\n')
+        var listed = devices.Split('\n')
             .Select(l => l.Trim())
             .Where(l => l.Length > 0 && !l.StartsWith("List of devices"))
             .ToList();
 
-        if (authorized.Any(l => l.EndsWith("\tunauthorized")))
+        if (listed.Any(l => l.EndsWith("\tunauthorized")))
         {
             SetStatus("Phone found — tap ALLOW on the USB debugging popup");
             MessageBox.Show(this, "Your phone is connected but not trusted yet.\nLook at the phone screen and tap 'Allow' on the\nUSB debugging popup, then click 'USB connect' again.", "USB mode", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
-        var connected = authorized.Where(l => l.EndsWith("\tdevice")).ToList();
+        var connected = listed.Where(l => l.EndsWith("\tdevice")).ToList();
         if (connected.Count == 0)
         {
             SetStatus("No phone found — plug it in, enable USB debugging, allow the popup");
@@ -177,7 +188,7 @@ public class MainForm : Form
         psi.ArgumentList.Add("-an");
         psi.ArgumentList.Add("-vf"); psi.ArgumentList.Add($"scale={FrameW}:{FrameH}");
         psi.ArgumentList.Add("-f"); psi.ArgumentList.Add("rawvideo");
-        psi.ArgumentList.Add("-pix_fmt"); psi.ArgumentList.Add("bgr24");
+        psi.ArgumentList.Add("-pix_fmt"); psi.ArgumentList.Add("bgra");
         psi.ArgumentList.Add("pipe:1");
 
         try { ffmpeg = Process.Start(psi); }
@@ -198,7 +209,7 @@ public class MainForm : Form
         SetStatus("Connecting to " + url + " …");
 
         var stdout = ffmpeg.StandardOutput.BaseStream;
-        int frameSize = FrameW * FrameH * 3;
+        int frameSize = FrameW * FrameH * 4;
         var buffer = new byte[frameSize];
 
         reader = new Thread(() =>
@@ -216,6 +227,19 @@ public class MainForm : Form
                     }
                     if (stopping) break;
                     ShowFrame(buffer);
+                    if (camStreaming && camProc != null)
+                    {
+                        try
+                        {
+                            camProc.StandardInput.BaseStream.Write(buffer, 0, frameSize);
+                            camProc.StandardInput.BaseStream.Flush();
+                        }
+                        catch
+                        {
+                            StopCamera();
+                            SetStatus("Virtual camera stopped (no frames being sent)");
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -234,19 +258,107 @@ public class MainForm : Form
 
     private void ShowFrame(byte[] buffer)
     {
-        using var bmp = new Bitmap(FrameW, FrameH, PixelFormat.Format24bppRgb);
+        using var bmp = new Bitmap(FrameW, FrameH, PixelFormat.Format32bppArgb);
         var rect = new Rectangle(0, 0, FrameW, FrameH);
-        var bd = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+        var bd = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
         try
         {
             for (int y = 0; y < FrameH; y++)
-                Marshal.Copy(buffer, y * FrameW * 3, bd.Scan0 + y * bd.Stride, FrameW * 3);
+                Marshal.Copy(buffer, y * FrameW * 4, bd.Scan0 + y * bd.Stride, FrameW * 4);
         }
         finally { bmp.UnlockBits(bd); }
 
         var snapshot = (Bitmap)bmp.Clone();
         if (InvokeRequired) BeginInvoke(() => { pic.Image?.Dispose(); pic.Image = snapshot; SetStatus("Live"); });
         else { pic.Image?.Dispose(); pic.Image = snapshot; SetStatus("Live"); }
+    }
+
+    private void SavePicture()
+    {
+        var img = pic.Image;
+        if (img == null)
+        {
+            SetStatus("Nothing to save — press Start first");
+            return;
+        }
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "PhoneCam");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"PhoneCam_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        img.Save(path, ImageFormat.Png);
+        SetStatus("Saved: " + path);
+    }
+
+    private void ToggleCamera()
+    {
+        if (camStreaming)
+        {
+            StopCamera();
+            SetStatus("Virtual camera off");
+            return;
+        }
+
+        var manager = VirtualCamera.FindManager();
+        if (manager == null)
+        {
+            if (VirtualCamera.FindInstaller() == null)
+            {
+                MessageBox.Show(this, "The virtual camera driver installer was not found.\nExpected next to PhoneCam.exe in an 'akvcam' folder.", "Virtual camera", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            var choice = MessageBox.Show(this,
+                "The virtual camera driver is not installed yet.\nInstall it now? (one time, needs admin approval)",
+                "Virtual camera", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (choice != DialogResult.OK) return;
+            SetStatus("Installing virtual camera driver…");
+            if (!VirtualCamera.Install())
+            {
+                SetStatus("Driver install failed or was cancelled");
+                return;
+            }
+            manager = VirtualCamera.FindManager();
+            if (manager == null)
+            {
+                SetStatus("Driver installed but not detected — restart PhoneCam");
+                return;
+            }
+        }
+
+        SetStatus("Preparing virtual camera…");
+        var deviceId = VirtualCamera.EnsureDevice(manager);
+        if (deviceId == null)
+        {
+            SetStatus("Could not create the virtual camera device (cancelled or blocked)");
+            return;
+        }
+
+        camProc = VirtualCamera.StartStream(manager, deviceId);
+        if (camProc == null)
+        {
+            SetStatus("Could not start the camera stream");
+            return;
+        }
+
+        camStreaming = true;
+        btnCamera.Text = "Virtual camera: ON";
+        SetStatus("Live — apps can now select the 'PhoneCam Camera' webcam");
+    }
+
+    private void StopCamera()
+    {
+        camStreaming = false;
+        try
+        {
+            if (camProc != null && !camProc.HasExited)
+            {
+                try { camProc.StandardInput.Close(); } catch { }
+                if (!camProc.WaitForExit(2000)) camProc.Kill();
+            }
+        }
+        catch { }
+        try { camProc?.Dispose(); } catch { }
+        camProc = null;
+        btnCamera.Text = "Virtual camera: OFF";
     }
 
     private void StopStreamUi()
@@ -257,6 +369,7 @@ public class MainForm : Form
 
     private void StopStream()
     {
+        StopCamera();
         stopping = true;
         try { if (ffmpeg != null && !ffmpeg.HasExited) ffmpeg.Kill(true); } catch { }
         try { ffmpeg?.Dispose(); } catch { }
