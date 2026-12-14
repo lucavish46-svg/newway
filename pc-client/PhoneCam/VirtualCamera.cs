@@ -52,31 +52,80 @@ public static class VirtualCamera
         return File.Exists(guess) ? guess : null;
     }
 
+    public static bool LastInstallCancelled { get; private set; }
+
+    private static string? PrepareInstaller()
+    {
+        var src = FindInstaller();
+        if (src == null) return null;
+        // Copy without alternate data streams so any "downloaded from
+        // the internet" mark on the original does not trigger SmartScreen.
+        var dest = Path.Combine(Path.GetTempPath(), "phonecam_akvcam_setup.exe");
+        try
+        {
+            using var input = File.OpenRead(src);
+            using var output = File.Create(dest);
+            input.CopyTo(output);
+            return dest;
+        }
+        catch
+        {
+            return src;
+        }
+    }
+
     public static bool Install()
     {
-        var installer = FindInstaller();
+        LastInstallCancelled = false;
+        var installer = PrepareInstaller();
         if (installer == null) return false;
-        var psi = new ProcessStartInfo(installer, "/S")
+        try
         {
-            UseShellExecute = true,
-            Verb = "runas",
-        };
-        using var p = Process.Start(psi);
-        p?.WaitForExit(600000);
+            var psi = new ProcessStartInfo(installer, "/S")
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(600000);
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            LastInstallCancelled = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
         return IsInstalled();
     }
 
-    public static void InstallVisible()
+    public static bool InstallVisible()
     {
-        var installer = FindInstaller();
-        if (installer == null) return;
-        var psi = new ProcessStartInfo(installer)
+        LastInstallCancelled = false;
+        var installer = PrepareInstaller();
+        if (installer == null) return false;
+        try
         {
-            UseShellExecute = true,
-            Verb = "runas",
-        };
-        using var p = Process.Start(psi);
-        p?.WaitForExit(600000);
+            var psi = new ProcessStartInfo(installer)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+            };
+            using var p = Process.Start(psi);
+            p?.WaitForExit(600000);
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+        {
+            LastInstallCancelled = true;
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        return true;
     }
 
     public static string RunManager(string manager, string args)

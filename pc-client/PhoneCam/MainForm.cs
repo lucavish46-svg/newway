@@ -339,6 +339,17 @@ public class MainForm : Form
                 SetStatus("Installing virtual camera driver…");
                 if (!VirtualCamera.Install())
                 {
+                    if (VirtualCamera.LastInstallCancelled)
+                    {
+                        MessageBox.Show(this,
+                            "The Windows admin popup was cancelled, so the driver was not installed.\n\n" +
+                            "Click 'Virtual camera' again and click YES on the admin prompt.\n" +
+                            "If a blue 'Windows protected your PC' screen appears, click\n" +
+                            "'More info' and then 'Run anyway'.",
+                            "Virtual camera", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        SetStatus("Admin prompt cancelled — click 'Virtual camera' again and click Yes");
+                        return;
+                    }
                     SetStatus("Silent install failed — opening the installer so you can click through it");
                     VirtualCamera.InstallVisible();
                 }
